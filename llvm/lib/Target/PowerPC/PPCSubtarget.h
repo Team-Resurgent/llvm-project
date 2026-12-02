@@ -181,6 +181,15 @@ public:
 #include "PPCGenSubtargetInfo.inc"
 
   Align getPlatformStackAlignment() const {
+    // The Xbox 360 ABI only keeps r1 8-byte aligned: code built by the XDK's
+    // compiler (every stock XDK library) calls in with r1 = 8 mod 16. Assuming
+    // 16 here let a function lay a 16-byte stack object (a vector spill read
+    // back with lvx, which drops the low four address bits) at a misaligned
+    // address and read the wrong bytes -- picolibc's vectorised memcpy did, so
+    // xmedia2's WMV decoder got corrupt bitstreams. With 8, only the functions
+    // that hold such objects realign their frame (through a base pointer).
+    if (isXbox360ABI())
+      return Align(8);
     return Align(16);
   }
 
