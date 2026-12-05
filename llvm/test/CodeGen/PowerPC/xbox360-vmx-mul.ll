@@ -9,28 +9,37 @@
 define <4 x i32> @mul_v4i32(<4 x i32> %a, <4 x i32> %b) {
 ; CHECK-LABEL: mul_v4i32:
 ; CHECK:       # %bb.0:
-; CHECK-NEXT:    addi 3, 1, -32
+; CHECK-NEXT:    clrldi 0, 1, 60
+; CHECK-NEXT:    std 30, -16(1)
+; CHECK-NEXT:    mr 30, 1
+; CHECK-NEXT:    subfic 0, 0, -80
+; CHECK-NEXT:    stdux 1, 1, 0
+; CHECK-NEXT:    .cfi_def_cfa_register r30
+; CHECK-NEXT:    .cfi_offset r30, -16
+; CHECK-NEXT:    addi 3, 1, 32
 ; CHECK-NEXT:    stvx 2, 0, 3
-; CHECK-NEXT:    addi 3, 1, -48
+; CHECK-NEXT:    addi 3, 1, 16
 ; CHECK-NEXT:    stvx 1, 0, 3
-; CHECK-NEXT:    lwz 3, -20(1)
-; CHECK-NEXT:    lwz 4, -36(1)
+; CHECK-NEXT:    lwz 3, 44(1)
+; CHECK-NEXT:    lwz 4, 28(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lwz 4, -40(1)
-; CHECK-NEXT:    stw 3, -4(1)
-; CHECK-NEXT:    lwz 3, -24(1)
+; CHECK-NEXT:    lwz 4, 24(1)
+; CHECK-NEXT:    stw 3, 60(1)
+; CHECK-NEXT:    lwz 3, 40(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lwz 4, -44(1)
-; CHECK-NEXT:    stw 3, -8(1)
-; CHECK-NEXT:    lwz 3, -28(1)
+; CHECK-NEXT:    lwz 4, 20(1)
+; CHECK-NEXT:    stw 3, 56(1)
+; CHECK-NEXT:    lwz 3, 36(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lwz 4, -48(1)
-; CHECK-NEXT:    stw 3, -12(1)
-; CHECK-NEXT:    lwz 3, -32(1)
+; CHECK-NEXT:    lwz 4, 16(1)
+; CHECK-NEXT:    stw 3, 52(1)
+; CHECK-NEXT:    lwz 3, 32(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    stw 3, -16(1)
-; CHECK-NEXT:    addi 3, 1, -16
-; CHECK-NEXT:    lvx 2, 0, 3
+; CHECK-NEXT:    stw 3, 48(1)
+; CHECK-NEXT:    addi 3, 1, 48
+; CHECK-NEXT:    lvx 1, 0, 3
+; CHECK-NEXT:    mr 1, 30
+; CHECK-NEXT:    ld 30, -16(1)
 ; CHECK-NEXT:    blr
   %r = mul <4 x i32> %a, %b
   ret <4 x i32> %r
@@ -39,44 +48,53 @@ define <4 x i32> @mul_v4i32(<4 x i32> %a, <4 x i32> %b) {
 define <8 x i16> @mul_v8i16(<8 x i16> %a, <8 x i16> %b) {
 ; CHECK-LABEL: mul_v8i16:
 ; CHECK:       # %bb.0:
-; CHECK-NEXT:    addi 3, 1, -32
+; CHECK-NEXT:    clrldi 0, 1, 60
+; CHECK-NEXT:    std 30, -16(1)
+; CHECK-NEXT:    mr 30, 1
+; CHECK-NEXT:    subfic 0, 0, -80
+; CHECK-NEXT:    stdux 1, 1, 0
+; CHECK-NEXT:    .cfi_def_cfa_register r30
+; CHECK-NEXT:    .cfi_offset r30, -16
+; CHECK-NEXT:    addi 3, 1, 32
 ; CHECK-NEXT:    stvx 2, 0, 3
-; CHECK-NEXT:    addi 3, 1, -48
+; CHECK-NEXT:    addi 3, 1, 16
 ; CHECK-NEXT:    stvx 1, 0, 3
-; CHECK-NEXT:    lhz 3, -18(1)
-; CHECK-NEXT:    lhz 4, -34(1)
+; CHECK-NEXT:    lhz 3, 46(1)
+; CHECK-NEXT:    lhz 4, 30(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lhz 4, -36(1)
-; CHECK-NEXT:    sth 3, -2(1)
-; CHECK-NEXT:    lhz 3, -20(1)
+; CHECK-NEXT:    lhz 4, 28(1)
+; CHECK-NEXT:    sth 3, 62(1)
+; CHECK-NEXT:    lhz 3, 44(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lhz 4, -38(1)
-; CHECK-NEXT:    sth 3, -4(1)
-; CHECK-NEXT:    lhz 3, -22(1)
+; CHECK-NEXT:    lhz 4, 26(1)
+; CHECK-NEXT:    sth 3, 60(1)
+; CHECK-NEXT:    lhz 3, 42(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lhz 4, -40(1)
-; CHECK-NEXT:    sth 3, -6(1)
-; CHECK-NEXT:    lhz 3, -24(1)
+; CHECK-NEXT:    lhz 4, 24(1)
+; CHECK-NEXT:    sth 3, 58(1)
+; CHECK-NEXT:    lhz 3, 40(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lhz 4, -42(1)
-; CHECK-NEXT:    sth 3, -8(1)
-; CHECK-NEXT:    lhz 3, -26(1)
+; CHECK-NEXT:    lhz 4, 22(1)
+; CHECK-NEXT:    sth 3, 56(1)
+; CHECK-NEXT:    lhz 3, 38(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lhz 4, -44(1)
-; CHECK-NEXT:    sth 3, -10(1)
-; CHECK-NEXT:    lhz 3, -28(1)
+; CHECK-NEXT:    lhz 4, 20(1)
+; CHECK-NEXT:    sth 3, 54(1)
+; CHECK-NEXT:    lhz 3, 36(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lhz 4, -46(1)
-; CHECK-NEXT:    sth 3, -12(1)
-; CHECK-NEXT:    lhz 3, -30(1)
+; CHECK-NEXT:    lhz 4, 18(1)
+; CHECK-NEXT:    sth 3, 52(1)
+; CHECK-NEXT:    lhz 3, 34(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lhz 4, -48(1)
-; CHECK-NEXT:    sth 3, -14(1)
-; CHECK-NEXT:    lhz 3, -32(1)
+; CHECK-NEXT:    lhz 4, 16(1)
+; CHECK-NEXT:    sth 3, 50(1)
+; CHECK-NEXT:    lhz 3, 32(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    sth 3, -16(1)
-; CHECK-NEXT:    addi 3, 1, -16
-; CHECK-NEXT:    lvx 2, 0, 3
+; CHECK-NEXT:    sth 3, 48(1)
+; CHECK-NEXT:    addi 3, 1, 48
+; CHECK-NEXT:    lvx 1, 0, 3
+; CHECK-NEXT:    mr 1, 30
+; CHECK-NEXT:    ld 30, -16(1)
 ; CHECK-NEXT:    blr
   %r = mul <8 x i16> %a, %b
   ret <8 x i16> %r
@@ -85,45 +103,54 @@ define <8 x i16> @mul_v8i16(<8 x i16> %a, <8 x i16> %b) {
 define <8 x i16> @muladd_v8i16(<8 x i16> %a, <8 x i16> %b, <8 x i16> %c) {
 ; CHECK-LABEL: muladd_v8i16:
 ; CHECK:       # %bb.0:
-; CHECK-NEXT:    addi 3, 1, -32
+; CHECK-NEXT:    clrldi 0, 1, 60
+; CHECK-NEXT:    std 30, -16(1)
+; CHECK-NEXT:    mr 30, 1
+; CHECK-NEXT:    subfic 0, 0, -80
+; CHECK-NEXT:    stdux 1, 1, 0
+; CHECK-NEXT:    .cfi_def_cfa_register r30
+; CHECK-NEXT:    .cfi_offset r30, -16
+; CHECK-NEXT:    addi 3, 1, 32
 ; CHECK-NEXT:    stvx 2, 0, 3
-; CHECK-NEXT:    addi 3, 1, -48
+; CHECK-NEXT:    addi 3, 1, 16
 ; CHECK-NEXT:    stvx 1, 0, 3
-; CHECK-NEXT:    lhz 3, -18(1)
-; CHECK-NEXT:    lhz 4, -34(1)
+; CHECK-NEXT:    lhz 3, 46(1)
+; CHECK-NEXT:    lhz 4, 30(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lhz 4, -36(1)
-; CHECK-NEXT:    sth 3, -2(1)
-; CHECK-NEXT:    lhz 3, -20(1)
+; CHECK-NEXT:    lhz 4, 28(1)
+; CHECK-NEXT:    sth 3, 62(1)
+; CHECK-NEXT:    lhz 3, 44(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lhz 4, -38(1)
-; CHECK-NEXT:    sth 3, -4(1)
-; CHECK-NEXT:    lhz 3, -22(1)
+; CHECK-NEXT:    lhz 4, 26(1)
+; CHECK-NEXT:    sth 3, 60(1)
+; CHECK-NEXT:    lhz 3, 42(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lhz 4, -40(1)
-; CHECK-NEXT:    sth 3, -6(1)
-; CHECK-NEXT:    lhz 3, -24(1)
+; CHECK-NEXT:    lhz 4, 24(1)
+; CHECK-NEXT:    sth 3, 58(1)
+; CHECK-NEXT:    lhz 3, 40(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lhz 4, -42(1)
-; CHECK-NEXT:    sth 3, -8(1)
-; CHECK-NEXT:    lhz 3, -26(1)
+; CHECK-NEXT:    lhz 4, 22(1)
+; CHECK-NEXT:    sth 3, 56(1)
+; CHECK-NEXT:    lhz 3, 38(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lhz 4, -44(1)
-; CHECK-NEXT:    sth 3, -10(1)
-; CHECK-NEXT:    lhz 3, -28(1)
+; CHECK-NEXT:    lhz 4, 20(1)
+; CHECK-NEXT:    sth 3, 54(1)
+; CHECK-NEXT:    lhz 3, 36(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lhz 4, -46(1)
-; CHECK-NEXT:    sth 3, -12(1)
-; CHECK-NEXT:    lhz 3, -30(1)
+; CHECK-NEXT:    lhz 4, 18(1)
+; CHECK-NEXT:    sth 3, 52(1)
+; CHECK-NEXT:    lhz 3, 34(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lhz 4, -48(1)
-; CHECK-NEXT:    sth 3, -14(1)
-; CHECK-NEXT:    lhz 3, -32(1)
+; CHECK-NEXT:    lhz 4, 16(1)
+; CHECK-NEXT:    sth 3, 50(1)
+; CHECK-NEXT:    lhz 3, 32(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    sth 3, -16(1)
-; CHECK-NEXT:    addi 3, 1, -16
+; CHECK-NEXT:    sth 3, 48(1)
+; CHECK-NEXT:    addi 3, 1, 48
 ; CHECK-NEXT:    lvx 2, 0, 3
-; CHECK-NEXT:    vadduhm 2, 2, 3
+; CHECK-NEXT:    vadduhm 1, 2, 3
+; CHECK-NEXT:    mr 1, 30
+; CHECK-NEXT:    ld 30, -16(1)
 ; CHECK-NEXT:    blr
   %m = mul <8 x i16> %a, %b
   %r = add <8 x i16> %m, %c
@@ -133,76 +160,85 @@ define <8 x i16> @muladd_v8i16(<8 x i16> %a, <8 x i16> %b, <8 x i16> %c) {
 define <16 x i8> @mul_v16i8(<16 x i8> %a, <16 x i8> %b) {
 ; CHECK-LABEL: mul_v16i8:
 ; CHECK:       # %bb.0:
-; CHECK-NEXT:    addi 3, 1, -32
+; CHECK-NEXT:    clrldi 0, 1, 60
+; CHECK-NEXT:    std 30, -16(1)
+; CHECK-NEXT:    mr 30, 1
+; CHECK-NEXT:    subfic 0, 0, -80
+; CHECK-NEXT:    stdux 1, 1, 0
+; CHECK-NEXT:    .cfi_def_cfa_register r30
+; CHECK-NEXT:    .cfi_offset r30, -16
+; CHECK-NEXT:    addi 3, 1, 32
 ; CHECK-NEXT:    stvx 2, 0, 3
-; CHECK-NEXT:    addi 3, 1, -48
+; CHECK-NEXT:    addi 3, 1, 16
 ; CHECK-NEXT:    stvx 1, 0, 3
-; CHECK-NEXT:    lbz 3, -17(1)
-; CHECK-NEXT:    lbz 4, -33(1)
+; CHECK-NEXT:    lbz 3, 47(1)
+; CHECK-NEXT:    lbz 4, 31(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lbz 4, -34(1)
-; CHECK-NEXT:    stb 3, -1(1)
-; CHECK-NEXT:    lbz 3, -18(1)
+; CHECK-NEXT:    lbz 4, 30(1)
+; CHECK-NEXT:    stb 3, 63(1)
+; CHECK-NEXT:    lbz 3, 46(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lbz 4, -35(1)
-; CHECK-NEXT:    stb 3, -2(1)
-; CHECK-NEXT:    lbz 3, -19(1)
+; CHECK-NEXT:    lbz 4, 29(1)
+; CHECK-NEXT:    stb 3, 62(1)
+; CHECK-NEXT:    lbz 3, 45(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lbz 4, -36(1)
-; CHECK-NEXT:    stb 3, -3(1)
-; CHECK-NEXT:    lbz 3, -20(1)
+; CHECK-NEXT:    lbz 4, 28(1)
+; CHECK-NEXT:    stb 3, 61(1)
+; CHECK-NEXT:    lbz 3, 44(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lbz 4, -37(1)
-; CHECK-NEXT:    stb 3, -4(1)
-; CHECK-NEXT:    lbz 3, -21(1)
+; CHECK-NEXT:    lbz 4, 27(1)
+; CHECK-NEXT:    stb 3, 60(1)
+; CHECK-NEXT:    lbz 3, 43(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lbz 4, -38(1)
-; CHECK-NEXT:    stb 3, -5(1)
-; CHECK-NEXT:    lbz 3, -22(1)
+; CHECK-NEXT:    lbz 4, 26(1)
+; CHECK-NEXT:    stb 3, 59(1)
+; CHECK-NEXT:    lbz 3, 42(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lbz 4, -39(1)
-; CHECK-NEXT:    stb 3, -6(1)
-; CHECK-NEXT:    lbz 3, -23(1)
+; CHECK-NEXT:    lbz 4, 25(1)
+; CHECK-NEXT:    stb 3, 58(1)
+; CHECK-NEXT:    lbz 3, 41(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lbz 4, -40(1)
-; CHECK-NEXT:    stb 3, -7(1)
-; CHECK-NEXT:    lbz 3, -24(1)
+; CHECK-NEXT:    lbz 4, 24(1)
+; CHECK-NEXT:    stb 3, 57(1)
+; CHECK-NEXT:    lbz 3, 40(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lbz 4, -41(1)
-; CHECK-NEXT:    stb 3, -8(1)
-; CHECK-NEXT:    lbz 3, -25(1)
+; CHECK-NEXT:    lbz 4, 23(1)
+; CHECK-NEXT:    stb 3, 56(1)
+; CHECK-NEXT:    lbz 3, 39(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lbz 4, -42(1)
-; CHECK-NEXT:    stb 3, -9(1)
-; CHECK-NEXT:    lbz 3, -26(1)
+; CHECK-NEXT:    lbz 4, 22(1)
+; CHECK-NEXT:    stb 3, 55(1)
+; CHECK-NEXT:    lbz 3, 38(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lbz 4, -43(1)
-; CHECK-NEXT:    stb 3, -10(1)
-; CHECK-NEXT:    lbz 3, -27(1)
+; CHECK-NEXT:    lbz 4, 21(1)
+; CHECK-NEXT:    stb 3, 54(1)
+; CHECK-NEXT:    lbz 3, 37(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lbz 4, -44(1)
-; CHECK-NEXT:    stb 3, -11(1)
-; CHECK-NEXT:    lbz 3, -28(1)
+; CHECK-NEXT:    lbz 4, 20(1)
+; CHECK-NEXT:    stb 3, 53(1)
+; CHECK-NEXT:    lbz 3, 36(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lbz 4, -45(1)
-; CHECK-NEXT:    stb 3, -12(1)
-; CHECK-NEXT:    lbz 3, -29(1)
+; CHECK-NEXT:    lbz 4, 19(1)
+; CHECK-NEXT:    stb 3, 52(1)
+; CHECK-NEXT:    lbz 3, 35(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lbz 4, -46(1)
-; CHECK-NEXT:    stb 3, -13(1)
-; CHECK-NEXT:    lbz 3, -30(1)
+; CHECK-NEXT:    lbz 4, 18(1)
+; CHECK-NEXT:    stb 3, 51(1)
+; CHECK-NEXT:    lbz 3, 34(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lbz 4, -47(1)
-; CHECK-NEXT:    stb 3, -14(1)
-; CHECK-NEXT:    lbz 3, -31(1)
+; CHECK-NEXT:    lbz 4, 17(1)
+; CHECK-NEXT:    stb 3, 50(1)
+; CHECK-NEXT:    lbz 3, 33(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    lbz 4, -48(1)
-; CHECK-NEXT:    stb 3, -15(1)
-; CHECK-NEXT:    lbz 3, -32(1)
+; CHECK-NEXT:    lbz 4, 16(1)
+; CHECK-NEXT:    stb 3, 49(1)
+; CHECK-NEXT:    lbz 3, 32(1)
 ; CHECK-NEXT:    mullw 3, 4, 3
-; CHECK-NEXT:    stb 3, -16(1)
-; CHECK-NEXT:    addi 3, 1, -16
-; CHECK-NEXT:    lvx 2, 0, 3
+; CHECK-NEXT:    stb 3, 48(1)
+; CHECK-NEXT:    addi 3, 1, 48
+; CHECK-NEXT:    lvx 1, 0, 3
+; CHECK-NEXT:    mr 1, 30
+; CHECK-NEXT:    ld 30, -16(1)
 ; CHECK-NEXT:    blr
   %r = mul <16 x i8> %a, %b
   ret <16 x i8> %r
