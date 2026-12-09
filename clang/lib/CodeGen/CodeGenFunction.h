@@ -3724,6 +3724,13 @@ public:
   void EmitSEHTryStmt(const SEHTryStmt &S);
   void EmitSEHLeaveStmt(const SEHLeaveStmt &S);
   void EnterSEHTryStmt(const SEHTryStmt &S);
+  void EmitXbox360SEHTryStmt(const SEHTryStmt &S);
+  llvm::Function *StartXbox360SEHHelper(CodeGenFunction &ParentCGF,
+                                        QualType RetTy, StringRef Name,
+                                        QualType FirstArgTy,
+                                        const Stmt *OutlinedStmt,
+                                        ArrayRef<const VarDecl *> Captures,
+                                        Address &ExtraSlots);
   void ExitSEHTryStmt(const SEHTryStmt &S);
   void VolatilizeTryBlocks(llvm::BasicBlock *BB,
                            llvm::SmallPtrSet<llvm::BasicBlock *, 10> &V);

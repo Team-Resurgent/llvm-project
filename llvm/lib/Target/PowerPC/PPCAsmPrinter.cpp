@@ -226,6 +226,8 @@ public:
 
 /// PPCLinuxAsmPrinter - PowerPC assembly printer, customized for Linux
 class PPCLinuxAsmPrinter : public PPCAsmPrinter {
+  void emitXbox360FunctionEntry();
+
 public:
   static char ID;
 
@@ -2225,7 +2227,59 @@ void PPCLinuxAsmPrinter::emitFunctionBodyStart() {
 /// EmitFunctionBodyEnd - Print the traceback table before the .size
 /// directive.
 ///
+void PPCLinuxAsmPrinter::emitXbox360FunctionEntry() {
+  MCSymbol *PrologueEnd =
+      MF->getInfo<PPCFunctionInfo>()->getPrologueEndSymbol();
+  if (!PrologueEnd)
+    return;
+
+  MCSymbol *End = OutContext.createTempSymbol("pdata_end");
+  OutStreamer->emitLabel(End);
+
+  const auto &Text =
+      static_cast<const MCSectionELF &>(*OutStreamer->getCurrentSectionOnly());
+  unsigned Flags = ELF::SHF_ALLOC | ELF::SHF_LINK_ORDER;
+  StringRef GroupName;
+  if (const MCSymbol *Group = Text.getGroup()) {
+    GroupName = Group->getName();
+    Flags |= ELF::SHF_GROUP;
+  }
+  MCSection *PData = OutContext.getELFSection(
+      ".pdata", ELF::SHT_PROGBITS, Flags, 0, GroupName, true,
+      Text.getUniqueID(),
+      static_cast<const MCSymbolELF *>(Text.getBeginSymbol()));
+
+  // The console's RUNTIME_FUNCTION: the function's address, then
+  // ExceptionFlag:1 | ThirtyTwoBit:1 | FunctionLength:22 | PrologLength:8,
+  // with both lengths counted in instructions. The distances are in bytes, so
+  // shifting the function length left by 6 puts its word count at bit 8.
+  const MCExpr *Begin = MCSymbolRefExpr::create(CurrentFnSym, OutContext);
+  const MCExpr *Length = MCBinaryExpr::createSub(
+      MCSymbolRefExpr::create(End, OutContext), Begin, OutContext);
+  const MCExpr *PrologLength = MCBinaryExpr::createSub(
+      MCSymbolRefExpr::create(PrologueEnd, OutContext), Begin, OutContext);
+  const MCExpr *Word = MCBinaryExpr::createOr(
+      MCConstantExpr::create(0x40000000, OutContext),
+      MCBinaryExpr::createOr(
+          MCBinaryExpr::createShl(
+              Length, MCConstantExpr::create(6, OutContext), OutContext),
+          MCBinaryExpr::createLShr(
+              PrologLength, MCConstantExpr::create(2, OutContext), OutContext),
+          OutContext),
+      OutContext);
+
+  OutStreamer->pushSection();
+  OutStreamer->switchSection(PData);
+  OutStreamer->emitValueToAlignment(Align(4));
+  OutStreamer->emitValue(Begin, 4);
+  OutStreamer->emitValue(Word, 4);
+  OutStreamer->popSection();
+}
+
 void PPCLinuxAsmPrinter::emitFunctionBodyEnd() {
+  if (Subtarget->isXbox360ABI())
+    emitXbox360FunctionEntry();
+
   // Only the 64-bit target requires a traceback table.  For now,
   // we only emit the word of zeroes that GDB requires to find
   // the end of the function, and zeroes for the eight-byte

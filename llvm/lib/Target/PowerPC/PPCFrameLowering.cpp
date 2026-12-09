@@ -17,6 +17,7 @@
 #include "PPCMachineFunctionInfo.h"
 #include "PPCSubtarget.h"
 #include "PPCTargetMachine.h"
+#include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/Statistic.h"
 #include "llvm/CodeGen/LivePhysRegs.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
@@ -630,7 +631,10 @@ void PPCFrameLowering::emitPrologue(MachineFunction &MF,
   // AIX assembler does not support cfi directives.
   const bool needsCFI = MF.needsFrameMoves() && !Subtarget.isAIXABI();
 
-  const bool HasFastMFLR = Subtarget.hasFastMFLR();
+  // Xbox 360: the console kernel unwinds by undoing the prologue, which it
+  // expects to store LR before the stack pointer moves, as the XDK compiler's
+  // prologues do.
+  const bool HasFastMFLR = Subtarget.hasFastMFLR() || Subtarget.isXbox360ABI();
 
   // Get processor type.
   bool isPPC64 = Subtarget.isPPC64();
@@ -795,6 +799,43 @@ void PPCFrameLowering::emitPrologue(MachineFunction &MF,
     }
   }
 
+  // Xbox 360: a function with a frame, a saved LR or callee-saved registers
+  // gets a .pdata entry, which needs the length of its prologue.
+  auto MarkPrologueEnd = [&]() {
+    if (!Subtarget.isXbox360ABI() ||
+        (!FrameSize && !MustSaveLR && MFI.getCalleeSavedInfo().empty()))
+      return;
+    // The prologue includes the stores of the callee-saved registers, which
+    // sit in the block ahead of MBBI whichever side of the stack update they
+    // fall on.
+    SmallSet<int, 8> SavedSlots;
+    for (const CalleeSavedInfo &CSI : MFI.getCalleeSavedInfo())
+      if (!CSI.isSpilledToReg())
+        SavedSlots.insert(CSI.getFrameIdx());
+    // The stack update itself may follow stores that went in ahead of it.
+    MachineBasicBlock::iterator End = MBBI;
+    if (FrameSize) {
+      for (MachineBasicBlock::iterator I = MBB.begin(); I != MBB.end(); ++I) {
+        if (!I->isCFIInstruction() && I->getOpcode() != TargetOpcode::EH_LABEL &&
+            I->modifiesRegister(SPReg, nullptr) && I->mayStore()) {
+          End = std::next(I);
+          break;
+        }
+      }
+      if (std::distance(MBB.begin(), End) < std::distance(MBB.begin(), MBBI))
+        End = MBBI;
+    }
+    while (End != MBB.end() &&
+           llvm::any_of(End->operands(), [&](const MachineOperand &MO) {
+             return MO.isFI() && SavedSlots.count(MO.getIndex());
+           }))
+      ++End;
+
+    MCSymbol *Sym = MF.getContext().createTempSymbol("prolog_end");
+    FI->setPrologueEndSymbol(Sym);
+    BuildMI(MBB, End, dl, TII.get(TargetOpcode::EH_LABEL)).addSym(Sym);
+  };
+
   // Where in the prologue we move the CR fields depends on how many scratch
   // registers we have, and if we need to save the link register or not. This
   // lambda is to avoid duplicating the logic in 2 places.
@@ -896,6 +937,7 @@ void PPCFrameLowering::emitPrologue(MachineFunction &MF,
   if (!FrameSize) {
     if (MustSaveLR && !HasFastMFLR)
       SaveLR(LROffset);
+    MarkPrologueEnd();
     return;
   }
 
@@ -1245,6 +1287,8 @@ void PPCFrameLowering::emitPrologue(MachineFunction &MF,
       }
     }
   }
+
+  MarkPrologueEnd();
 }
 
 void PPCFrameLowering::inlineStackProbe(MachineFunction &MF,
@@ -2799,6 +2843,9 @@ uint64_t PPCFrameLowering::getBasePointerSaveOffset() const {
 }
 
 bool PPCFrameLowering::enableShrinkWrapping(const MachineFunction &MF) const {
+  // The Xbox 360 .pdata describes a prologue at the start of the function.
+  if (Subtarget.isXbox360ABI())
+    return false;
   if (MF.getInfo<PPCFunctionInfo>()->shrinkWrapDisabled())
     return false;
   return !MF.getSubtarget<PPCSubtarget>().is32BitELFABI();

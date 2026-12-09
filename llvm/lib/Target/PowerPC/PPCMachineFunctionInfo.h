@@ -65,6 +65,10 @@ private:
   /// TOC pointer in the prologue than in the block(s) containing the call(s).
   bool MustSaveTOC = false;
 
+  /// Xbox 360: the label after the prologue of a function that needs a .pdata
+  /// entry.
+  MCSymbol *PrologueEndSymbol = nullptr;
+
   /// Do we have to disable shrink-wrapping? This has to be set if we emit any
   /// instructions that clobber LR in the entry block because discovering this
   /// in PEI is too late (happens after shrink-wrapping);
@@ -197,6 +201,9 @@ public:
   bool mustSaveLR() const    { return MustSaveLR; }
 
   void setMustSaveTOC(bool U) { MustSaveTOC = U; }
+
+  void setPrologueEndSymbol(MCSymbol *S) { PrologueEndSymbol = S; }
+  MCSymbol *getPrologueEndSymbol() const { return PrologueEndSymbol; }
   bool mustSaveTOC() const    { return MustSaveTOC; }
 
   /// We certainly don't want to shrink wrap functions if we've emitted a
