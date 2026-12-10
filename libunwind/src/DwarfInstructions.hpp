@@ -282,10 +282,19 @@ int DwarfInstructions<A, R>::stepWithDwarf(
             newRegisters.setVectorRegister(
                 i, getSavedVectorRegister(addressSpace, registers, cfa,
                                           prolog.savedRegisters[i]));
-          else if (i == (int)cieInfo.returnAddressRegister)
+          else if (i == (int)cieInfo.returnAddressRegister) {
+#if defined(__powerpc64__) && __SIZEOF_POINTER__ == 4
+            // Xbox 360: LR is saved with a 32-bit `stw` at CallerSP-8, in the
+            // high half of the doubleword, as the console's unwinder expects.
+            if (prolog.savedRegisters[i].location ==
+                CFI_Parser<A>::kRegisterInCFA)
+              returnAddress = (typename R::reg_t)addressSpace.get32(
+                  cfa + (pint_t)prolog.savedRegisters[i].value);
+            else
+#endif
             returnAddress = getSavedRegister(addressSpace, registers, cfa,
                                              prolog.savedRegisters[i]);
-          else if (registers.validRegister(i))
+          } else if (registers.validRegister(i))
             newRegisters.setRegister(
                 i, getSavedRegister(addressSpace, registers, cfa,
                                     prolog.savedRegisters[i]));
