@@ -22,6 +22,7 @@
 #include "clang/AST/StmtObjC.h"
 #include "clang/AST/StmtVisitor.h"
 #include "clang/Basic/DiagnosticSema.h"
+#include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/IntrinsicsWebAssembly.h"
@@ -2150,6 +2151,48 @@ void CodeGenFunction::EmitXbox360SEHTryStmt(const SEHTryStmt &S) {
         MI->setVolatile(Builder.getTrue());
     }
 
+  // The body is the handler's frame: the kernel finds the handler words,
+  // scope table and, for __except, the resume label through its .pdata entry,
+  // so the back end emits them (PPCAsmPrinter, xbox360-seh).
+  llvm::LLVMContext &LLCtx = getLLVMContext();
+  {
+    llvm::BasicBlock &Entry = BodyFn->getEntryBlock();
+    llvm::Instruction *First = &*Entry.getFirstNonPHIOrDbgOrAlloca();
+    llvm::MDNode *Mark = llvm::MDNode::get(LLCtx, {});
+    llvm::IRBuilder<> EB(First);
+    // The filter reads the table back through this slot from the frame.
+    auto *TableSlot = EB.CreateAlloca(VoidPtrTy, nullptr, "seh.table.slot");
+    TableSlot->setAlignment(llvm::Align(4));
+    TableSlot->setMetadata("xbox360.seh.tableslot", Mark);
+    EB.CreateStore(&*BodyFn->arg_begin(), TableSlot)->setVolatile(true);
+    if (Except) {
+      // Where the kernel resumes once the filter accepts. Nothing in the
+      // function branches there, so an empty asm goto names it as reachable.
+      auto *TargetBB = llvm::BasicBlock::Create(LLCtx, "seh.target", BodyFn);
+      llvm::IRBuilder<> TB(TargetBB);
+      // Registers are not preserved on the way in, so the block must set its
+      // own result: an asm statement keeps the optimizer from folding it into
+      // the other returns.
+      TB.CreateCall(llvm::InlineAsm::get(
+          llvm::FunctionType::get(TB.getVoidTy(), false), "", "",
+          /*hasSideEffects=*/true));
+      TB.CreateRet(TB.getInt32(X360SEHExceptionCaught))
+          ->setMetadata("xbox360.seh.target", Mark);
+      llvm::BasicBlock *Rest = Entry.splitBasicBlock(First, "seh.body");
+      Entry.getTerminator()->eraseFromParent();
+      llvm::IRBuilder<> CB(&Entry);
+      CB.CreateCallBr(
+          llvm::InlineAsm::get(
+              llvm::FunctionType::get(CB.getVoidTy(), false), "", "!i",
+              /*hasSideEffects=*/true),
+          Rest, {TargetBB}, {});
+    }
+    BodyFn->addFnAttr(llvm::Attribute::NoRedZone);
+    // The frame has to stay on the stack for the kernel to find the handler:
+    // no tail calls out of the body.
+    BodyFn->addFnAttr("disable-tail-calls", "true");
+  }
+
   // The filter expression or the __finally block.
   llvm::Function *HandlerFn;
   {
@@ -2187,12 +2230,46 @@ void CodeGenFunction::EmitXbox360SEHTryStmt(const SEHTryStmt &S) {
     CGF.FinishFunction(Handler->getEndLoc());
   }
 
-  llvm::FunctionCallee Runtime = CGM.CreateRuntimeFunction(
-      llvm::FunctionType::get(Int32Ty, {VoidPtrTy, VoidPtrTy, VoidPtrTy},
-                              /*isVarArg=*/false),
-      Except ? "__rxdk_seh_except" : "__rxdk_seh_finally");
-  llvm::Value *Left = EmitRuntimeCallOrInvoke(
-      Runtime, {BodyFn, HandlerFn, Table.getPointer()});
+  // The kernel calls this with r12 = the body's frame; it passes the table that
+  // the body stored in its frame on to the handler.
+  {
+    std::string Thunk = (BodyFn->getName() + ".thunk").str();
+    BodyFn->addFnAttr("xbox360-seh", Except ? "except" : "finally");
+    BodyFn->addFnAttr("xbox360-seh-thunk", Thunk);
+    CGM.addUsedGlobal(HandlerFn);
+    std::string Asm;
+    llvm::raw_string_ostream OS(Asm);
+    auto Line = [&](llvm::StringRef L) { OS << L << "\n"; };
+    std::string Q; // names here are plain identifiers
+    std::string Name = Thunk;
+    std::string Pe = ".L" + Thunk + ".pe", Fe = ".L" + Thunk + ".fe";
+    Line("\t.pushsection .text");
+    Line("\t.p2align 2");
+    Line("\t.type " + Name + ", @function");
+    Line(Name + ":");
+    Line("\tmflr 0");
+    Line("\tstw 0, -8(1)");
+    Line("\tstwu 1, -112(1)");
+    Line(Pe + ":");
+    Line("\tlwz 4, .L" + Thunk + ".slot(12)");
+    Line("\tbl " + Q + HandlerFn->getName().str() + Q);
+    Line("\tnop");
+    Line("\taddi 1, 1, 112");
+    Line("\tlwz 0, -8(1)");
+    Line("\tmtlr 0");
+    Line("\tblr");
+    Line(Fe + ":");
+    Line("\t.size " + Name + ", . - " + Name);
+    Line("\t.pushsection .pdata, " + std::string(1, 34) + "ao" + std::string(1, 34) + ", @progbits, .text");
+    Line("\t.p2align 2");
+    Line("\t.long " + Name);
+    Line("\t.long 0x40000000 + ((" + Fe + " - " + Name + ") << 6) + (("
+         + Pe + " - " + Name + ") >> 2)");
+    Line("\t.popsection");
+    Line("\t.popsection");
+    CGM.getModule().appendModuleInlineAsm(OS.str());
+  }
+  llvm::Value *Left = EmitRuntimeCallOrInvoke(BodyFn, {Table.getPointer()});
 
   // __finally runs here when nothing was raised.
   if (Finally)

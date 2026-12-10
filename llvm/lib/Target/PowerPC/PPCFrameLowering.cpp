@@ -595,7 +595,11 @@ bool PPCFrameLowering::stackUpdateCanBeMoved(MachineFunction &MF) const {
   // stores to the red zone and those stores must all fit.
   MachineFrameInfo &MFI = MF.getFrameInfo();
   unsigned FrameSize = MFI.getStackSize();
-  if (!FrameSize || FrameSize > Subtarget.getRedZoneSize())
+  // The console's unwinder only understands saves of the callee-saved
+  // registers that sit below the stack pointer ahead of the update, whatever
+  // the size of the frame.
+  if (!FrameSize ||
+      (FrameSize > Subtarget.getRedZoneSize() && !Subtarget.isXbox360ABI()))
     return false;
 
   // Frame pointers and base pointers complicate matters so don't do anything
@@ -615,7 +619,8 @@ bool PPCFrameLowering::stackUpdateCanBeMoved(MachineFunction &MF) const {
   // Finally we can move the stack update if we do not require register
   // scavenging. Register scavenging can introduce more spills and so
   // may make the frame size larger than we have computed.
-  return !RegInfo->requiresFrameIndexScavenging(MF);
+  return Subtarget.isXbox360ABI() ||
+         !RegInfo->requiresFrameIndexScavenging(MF);
 }
 
 void PPCFrameLowering::emitPrologue(MachineFunction &MF,
@@ -677,10 +682,15 @@ void PPCFrameLowering::emitPrologue(MachineFunction &MF,
                                                 : PPC::MFLR );
   const MCInstrDesc& StoreInst = TII.get(isPPC64 ? PPC::STD
                                                  : PPC::STW );
-  const MCInstrDesc& StoreUpdtInst = TII.get(isPPC64 ? PPC::STDU
-                                                     : PPC::STWU );
-  const MCInstrDesc& StoreUpdtIdxInst = TII.get(isPPC64 ? PPC::STDUX
-                                                        : PPC::STWUX);
+  // Xbox 360: pointers are 32 bits and the kernel's unwinder expects the
+  // 32-bit back-chain form (stwu) that Microsoft's compiler emits.
+  const bool Xbox360Chain = Subtarget.isXbox360ABI() && isPPC64;
+  const MCInstrDesc& StoreUpdtInst = TII.get(Xbox360Chain ? PPC::STWU8
+                                             : isPPC64 ? PPC::STDU
+                                                       : PPC::STWU );
+  const MCInstrDesc& StoreUpdtIdxInst = TII.get(Xbox360Chain ? PPC::STWUX8
+                                                : isPPC64 ? PPC::STDUX
+                                                          : PPC::STWUX);
   const MCInstrDesc& OrInst = TII.get(isPPC64 ? PPC::OR8
                                               : PPC::OR );
   const MCInstrDesc& SubtractCarryingInst = TII.get(isPPC64 ? PPC::SUBFC8
@@ -708,6 +718,15 @@ void PPCFrameLowering::emitPrologue(MachineFunction &MF,
          "Required number of registers not available in this block");
 
   SingleScratchReg = ScratchReg == TempReg;
+  // Xbox 360: the console unwinder is tuned to Microsoft's prologue shape
+  // (mflr r12; stw r12; std r31; addi r31,r1,-N; stwu), so keep r12 as the LR
+  // scratch.
+  const bool XboxPrologue = Subtarget.isXbox360ABI() && isPPC64;
+  if (XboxPrologue) {
+    ScratchReg = TempReg;
+    SingleScratchReg = true;
+  }
+  bool XboxFPDone = false;
 
   int64_t LROffset = getReturnSaveOffset();
 
@@ -874,7 +893,7 @@ void PPCFrameLowering::emitPrologue(MachineFunction &MF,
     BuildMoveFromCR();
 
   if (HasRedZone) {
-    if (HasFP)
+    if (HasFP && !XboxPrologue)
       BuildMI(MBB, MBBI, dl, StoreInst)
         .addReg(FPReg)
         .addImm(FPOffset)
@@ -894,9 +913,13 @@ void PPCFrameLowering::emitPrologue(MachineFunction &MF,
   // Generate the instruction to store the LR. In the case where ROP protection
   // is required the register holding the LR should not be killed as it will be
   // used by the hash store instruction.
+  // The console kernel reads the saved LR as a 32-bit word at the slot, so
+  // store only the low word there.
+  const MCInstrDesc &StoreLRInst =
+      (Subtarget.isXbox360ABI() && isPPC64) ? TII.get(PPC::STW8) : StoreInst;
   auto SaveLR = [&](int64_t Offset) {
     assert(MustSaveLR && "LR is not required to be saved!");
-    BuildMI(MBB, StackUpdateLoc, dl, StoreInst)
+    BuildMI(MBB, StackUpdateLoc, dl, StoreLRInst)
         .addReg(ScratchReg, getKillRegState(!HasROPProtect))
         .addImm(Offset)
         .addReg(SPReg);
@@ -923,6 +946,11 @@ void PPCFrameLowering::emitPrologue(MachineFunction &MF,
 
   if (MustSaveLR && HasFastMFLR)
       SaveLR(LROffset);
+  if (XboxPrologue && HasRedZone && HasFP)
+    BuildMI(MBB, MBBI, dl, StoreInst)
+        .addReg(FPReg)
+        .addImm(FPOffset)
+        .addReg(SPReg);
 
   if (MustSaveCR &&
       !(SingleScratchReg && MustSaveLR)) {
@@ -1019,13 +1047,20 @@ void PPCFrameLowering::emitPrologue(MachineFunction &MF,
           .addReg(SPReg)
           .addReg(ScratchReg);
     } else if (!isLargeFrame) {
+      if (XboxPrologue && HasFP && !HasBP) {
+        BuildMI(MBB, StackUpdateLoc, dl, TII.get(PPC::ADDI8), FPReg)
+            .addReg(SPReg)
+            .addImm(NegFrameSize);
+        XboxFPDone = true;
+      }
       BuildMI(MBB, StackUpdateLoc, dl, StoreUpdtInst, SPReg)
           .addReg(SPReg)
           .addImm(NegFrameSize)
           .addReg(SPReg);
     } else {
-      TII.materializeImmPostRA(MBB, MBBI, dl, ScratchReg, NegFrameSize);
-      BuildMI(MBB, MBBI, dl, StoreUpdtIdxInst, SPReg)
+      TII.materializeImmPostRA(MBB, StackUpdateLoc, dl, ScratchReg,
+                               NegFrameSize);
+      BuildMI(MBB, StackUpdateLoc, dl, StoreUpdtIdxInst, SPReg)
           .addReg(SPReg, RegState::Kill)
           .addReg(SPReg)
           .addReg(ScratchReg);
@@ -1219,6 +1254,7 @@ void PPCFrameLowering::emitPrologue(MachineFunction &MF,
 
   // If there is a frame pointer, copy R1 into R31
   if (HasFP) {
+    if (!XboxFPDone)
     BuildMI(MBB, MBBI, dl, OrInst, FPReg)
       .addReg(SPReg)
       .addReg(SPReg);
@@ -1654,6 +1690,8 @@ void PPCFrameLowering::emitEpilogue(MachineFunction &MF,
       TII.get(isPPC64 ? (HasPrivileged ? PPC::HASHCHKP8 : PPC::HASHCHK8)
                       : (HasPrivileged ? PPC::HASHCHKP : PPC::HASHCHK));
   int64_t LROffset = getReturnSaveOffset();
+  const MCInstrDesc &LoadLRInst =
+      (Subtarget.isXbox360ABI() && isPPC64) ? TII.get(PPC::LWZ8) : LoadInst;
 
   int64_t FPOffset = 0;
 
@@ -1818,7 +1856,9 @@ void PPCFrameLowering::emitEpilogue(MachineFunction &MF,
             .addReg(FPReg);
         RBReg = FPReg;
       }
-      BuildMI(MBB, StackUpdateLoc, dl, LoadInst, RBReg)
+      BuildMI(MBB, StackUpdateLoc, dl,
+              (Subtarget.isXbox360ABI() && isPPC64) ? TII.get(PPC::LWZ8) : LoadInst,
+              RBReg)
         .addImm(0)
         .addReg(SPReg);
     }
@@ -1866,7 +1906,7 @@ void PPCFrameLowering::emitEpilogue(MachineFunction &MF,
   // a base register anyway, because it may happen to be R0.
   bool LoadedLR = false;
   if (MustSaveLR && RBReg == SPReg && isInt<16>(LROffset+SPAdd)) {
-    BuildMI(MBB, StackUpdateLoc, dl, LoadInst, ScratchReg)
+    BuildMI(MBB, StackUpdateLoc, dl, LoadLRInst, ScratchReg)
       .addImm(LROffset+SPAdd)
       .addReg(RBReg);
     LoadedLR = true;
@@ -1924,7 +1964,7 @@ void PPCFrameLowering::emitEpilogue(MachineFunction &MF,
 
     // Now load the LR from the caller's stack frame.
     if (MustSaveLR && !LoadedLR)
-      BuildMI(MBB, MBBI, dl, LoadInst, ScratchReg)
+      BuildMI(MBB, MBBI, dl, LoadLRInst, ScratchReg)
         .addImm(LROffset)
         .addReg(SPReg);
   }
