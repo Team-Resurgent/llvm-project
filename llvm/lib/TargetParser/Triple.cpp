@@ -2465,8 +2465,10 @@ bool Triple::isValidVersionForOS(OSType OSKind, const VersionTuple &Version) {
 
 ExceptionHandling Triple::getDefaultExceptionHandling() const {
   if (isOSBinFormatCOFF()) {
-    if (getArch() == Triple::x86 &&
-        (isOSCygMing() || isWindowsItaniumEnvironment()))
+    // 32-bit Itanium still uses DWARF. 32-bit windows-gnu does not: in this
+    // tree that triple is the original Xbox, and it uses the XDK's SEH scope
+    // tables. X86MCAsmInfoGNUCOFF reports WinEH, and the two must agree.
+    if (getArch() == Triple::x86 && isWindowsItaniumEnvironment())
       return ExceptionHandling::DwarfCFI;
     return ExceptionHandling::WinEH;
   }

@@ -639,8 +639,10 @@ bool toolchains::MinGW::isPICDefaultForced() const { return true; }
 
 llvm::ExceptionHandling
 toolchains::MinGW::GetExceptionModel(const ArgList &Args) const {
-  if (getArch() == llvm::Triple::x86_64 || getArch() == llvm::Triple::aarch64 ||
-      getArch() == llvm::Triple::arm || getArch() == llvm::Triple::thumb)
+  // i686-windows-gnu is the original Xbox. It uses SEH, not MinGW DWARF.
+  if (getArch() == llvm::Triple::x86 || getArch() == llvm::Triple::x86_64 ||
+      getArch() == llvm::Triple::aarch64 || getArch() == llvm::Triple::arm ||
+      getArch() == llvm::Triple::thumb)
     return llvm::ExceptionHandling::WinEH;
   return llvm::ExceptionHandling::DwarfCFI;
 }
