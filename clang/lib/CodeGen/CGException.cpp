@@ -22,6 +22,7 @@
 #include "clang/AST/StmtObjC.h"
 #include "clang/AST/StmtVisitor.h"
 #include "clang/Basic/DiagnosticSema.h"
+#include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/IntrinsicsWebAssembly.h"
@@ -249,8 +250,9 @@ const EHPersonality &EHPersonality::get(CodeGenModule &CGM,
   const LangOptions &L = CGM.getLangOpts();
   const TargetInfo &Target = CGM.getTarget();
 
-  // Functions using SEH get an SEH personality.
-  if (FD && FD->usesSEHTry())
+  // Functions using SEH get an SEH personality. The Xbox 360 does not: its
+  // handler frame is in the runtime (see EmitXbox360SEHTryStmt).
+  if (FD && FD->usesSEHTry() && T.getOS() != llvm::Triple::Xbox360)
     return getSEHPersonalityMSVC(T);
 
   if (L.ObjC)
@@ -799,7 +801,8 @@ llvm::BasicBlock *CodeGenFunction::getInvokeDestImpl() {
   if (!LO.Exceptions || LO.IgnoreExceptions) {
     if (!LO.Borland && !LO.MicrosoftExt)
       return nullptr;
-    if (!currentFunctionUsesSEHTry())
+    if (!currentFunctionUsesSEHTry() ||
+        CGM.getTriple().getOS() == llvm::Triple::Xbox360)
       return nullptr;
   }
 
@@ -1672,6 +1675,11 @@ llvm::BasicBlock *CodeGenFunction::getEHResumeBlock(bool isCleanup) {
 }
 
 void CodeGenFunction::EmitSEHTryStmt(const SEHTryStmt &S) {
+  if (CGM.getTriple().getOS() == llvm::Triple::Xbox360) {
+    EmitXbox360SEHTryStmt(S);
+    return;
+  }
+
   EnterSEHTryStmt(S);
   {
     JumpDest TryExit = getJumpDestInCurrentScope("__try.__leave");
@@ -1840,6 +1848,467 @@ struct CaptureFinder : ConstStmtVisitor<CaptureFinder> {
   }
 };
 } // end anonymous namespace
+
+//===----------------------------------------------------------------------===//
+// Xbox 360 SEH
+//===----------------------------------------------------------------------===//
+//
+// The PowerPC backend has no funclet support, so nothing here uses it. The
+// __try body, the filter expression and the __finally block each become a
+// function that reaches the parent's locals through a table of addresses. Two
+// runtime routines, __rxdk_seh_except and __rxdk_seh_finally, call the body
+// under a frame registered with the kernel's __C_specific_handler. The body
+// returns how it was left, and the parent performs that exit.
+
+namespace {
+enum : int {
+  X360SEHExceptionCaught = -1,
+  X360SEHFellThrough = 0,
+  X360SEHBreak = 1,
+  X360SEHContinue = 2,
+  X360SEHReturn = 3,
+  X360SEHFirstGoto = 4
+};
+
+/// Find the ways control can leave a __try body, and what the body cannot
+/// contain once it is a function of its own.
+struct X360SEHExitFinder {
+  llvm::SmallPtrSet<const LabelDecl *, 4> Labels;
+  llvm::SmallSetVector<const LabelDecl *, 4> Gotos;
+  bool Breaks = false, Continues = false, Returns = false;
+  const Stmt *Unsupported = nullptr;
+
+  void collectLabels(const Stmt *S) {
+    if (const auto *L = dyn_cast<LabelStmt>(S))
+      Labels.insert(L->getDecl());
+    for (const Stmt *Child : S->children())
+      if (Child)
+        collectLabels(Child);
+  }
+
+  void visit(const Stmt *S, bool BindsBreak, bool BindsContinue,
+             bool BindsCase) {
+    if (isa<BreakStmt>(S))
+      Breaks |= !BindsBreak;
+    else if (isa<ContinueStmt>(S))
+      Continues |= !BindsContinue;
+    else if (isa<ReturnStmt>(S))
+      Returns = true;
+    else if (const auto *G = dyn_cast<GotoStmt>(S)) {
+      if (!Labels.count(G->getLabel()))
+        Gotos.insert(G->getLabel());
+    } else if (isa<IndirectGotoStmt>(S) || (isa<SwitchCase>(S) && !BindsCase))
+      Unsupported = S;
+    else if (const auto *C = dyn_cast<CallExpr>(S)) {
+      switch (C->getBuiltinCallee()) {
+      case Builtin::BIalloca:
+      case Builtin::BI_alloca:
+      case Builtin::BI__builtin_alloca:
+      case Builtin::BI__builtin_alloca_uninitialized:
+      case Builtin::BI__builtin_alloca_with_align:
+      case Builtin::BI__builtin_alloca_with_align_uninitialized:
+      case Builtin::BI__builtin_va_start:
+        Unsupported = S;
+        break;
+      default:
+        break;
+      }
+    }
+
+    if (isa<ForStmt, WhileStmt, DoStmt, CXXForRangeStmt>(S))
+      BindsBreak = BindsContinue = true;
+    else if (isa<SwitchStmt>(S))
+      BindsBreak = BindsCase = true;
+
+    for (const Stmt *Child : S->children())
+      if (Child)
+        visit(Child, BindsBreak, BindsContinue, BindsCase);
+  }
+
+  explicit X360SEHExitFinder(const Stmt *Body) {
+    collectLabels(Body);
+    visit(Body, false, false, false);
+  }
+};
+} // end anonymous namespace
+
+llvm::Function *CodeGenFunction::StartXbox360SEHHelper(
+    CodeGenFunction &ParentCGF, QualType RetTy, StringRef Name,
+    QualType FirstArgTy, const Stmt *OutlinedStmt,
+    ArrayRef<const VarDecl *> Captures, Address &ExtraSlots) {
+  SourceLocation Loc = OutlinedStmt->getBeginLoc();
+
+  // The filter and the finally block take one argument ahead of the table.
+  FunctionArgList Args;
+  if (!FirstArgTy.isNull())
+    Args.push_back(ImplicitParamDecl::Create(
+        getContext(), /*DC=*/nullptr, Loc, &getContext().Idents.get("seh_arg"),
+        FirstArgTy, ImplicitParamKind::Other));
+  Args.push_back(ImplicitParamDecl::Create(
+      getContext(), /*DC=*/nullptr, Loc, &getContext().Idents.get("seh_table"),
+      getContext().VoidPtrTy, ImplicitParamKind::Other));
+
+  const CGFunctionInfo &FnInfo =
+      CGM.getTypes().arrangeBuiltinFunctionDeclaration(RetTy, Args);
+  llvm::Function *Fn = llvm::Function::Create(
+      CGM.getTypes().GetFunctionType(FnInfo),
+      llvm::GlobalValue::InternalLinkage, Name, &CGM.getModule());
+
+  StartFunction(GlobalDecl(), RetTy, Fn, FnInfo, Args, Loc, Loc);
+  CurSEHParent = ParentCGF.CurSEHParent;
+  CurFuncDecl = ParentCGF.CurFuncDecl;
+  CGM.SetInternalFunctionAttributes(GlobalDecl(), CurFn, FnInfo);
+  CurFn->addFnAttr(llvm::Attribute::NoInline);
+
+  llvm::Value *Table = &*(CurFn->arg_end() - 1);
+  auto LoadSlot = [&](unsigned I) -> llvm::Value * {
+    llvm::Value *Slot =
+        Builder.CreateConstInBoundsGEP1_32(VoidPtrTy, Table, I);
+    return Builder.CreateAlignedLoad(VoidPtrTy, Slot, getPointerAlign());
+  };
+
+  unsigned I = 0;
+  for (const VarDecl *VD : Captures) {
+    auto Lambda = ParentCGF.LambdaCaptureFields.find(VD);
+    if (Lambda != ParentCGF.LambdaCaptureFields.end()) {
+      LambdaCaptureFields[VD] = Lambda->second;
+      continue;
+    }
+    Address ParentVar = ParentCGF.LocalDeclMap.find(VD)->second;
+    Address Recovered = ParentVar.withPointer(LoadSlot(I++), KnownNonNull);
+    setAddrOfLocalVar(VD, Recovered);
+
+    if (VD == ParentCGF.CXXABIThisDecl) {
+      CXXABIThisAlignment = ParentCGF.CXXABIThisAlignment;
+      CXXThisAlignment = ParentCGF.CXXThisAlignment;
+      CXXABIThisValue = Builder.CreateLoad(Recovered, "this");
+      CXXThisValue = CXXABIThisValue;
+      if (ParentCGF.LambdaThisCaptureField) {
+        LambdaThisCaptureField = ParentCGF.LambdaThisCaptureField;
+        LValue This = EmitLValueForLambdaField(LambdaThisCaptureField);
+        CXXThisValue =
+            LambdaThisCaptureField->getType()->isPointerType()
+                ? EmitLoadOfLValue(This, SourceLocation()).getScalarVal()
+                : This.getAddress().emitRawPointer(*this);
+      }
+    }
+  }
+
+  // The remaining slots belong to the caller: hand back where they start.
+  ExtraSlots = Address(
+      Builder.CreateConstInBoundsGEP1_32(VoidPtrTy, Table, I), VoidPtrTy,
+      getPointerAlign());
+  return Fn;
+}
+
+void CodeGenFunction::EmitXbox360SEHTryStmt(const SEHTryStmt &S) {
+  const SEHExceptStmt *Except = S.getExceptHandler();
+  const SEHFinallyStmt *Finally = S.getFinallyHandler();
+  const CompoundStmt *Body = S.getTryBlock();
+  const Stmt *Handler =
+      Except ? static_cast<const Stmt *>(Except->getFilterExpr())
+             : static_cast<const Stmt *>(Finally->getBlock());
+
+  X360SEHExitFinder Exits(Body);
+  if (Exits.Unsupported) {
+    CGM.ErrorUnsupported(Exits.Unsupported, "construct inside __try");
+    return;
+  }
+
+  // The parent's storage that the body and the handler refer to.
+  CaptureFinder Finder(*this, CXXABIThisDecl);
+  Finder.Visit(Body);
+  Finder.Visit(Handler);
+  SmallVector<const VarDecl *, 8> Captures;
+  SmallVector<llvm::Value *, 8> Slots;
+  for (const VarDecl *VD : Finder.Captures) {
+    if (LambdaCaptureFields.count(VD)) {
+      Captures.push_back(VD);
+      continue;
+    }
+    auto I = LocalDeclMap.find(VD);
+    if (I == LocalDeclMap.end())
+      continue; // declared inside the outlined code
+    if (VD->getType()->isVariablyModifiedType()) {
+      CGM.ErrorUnsupported(VD, "VLA captured by SEH");
+      return;
+    }
+    Captures.push_back(VD);
+    Slots.push_back(I->second.emitRawPointer(*this));
+  }
+
+  // After the captures: the parent's return slot, then the exception code.
+  bool PassReturn = Exits.Returns && ReturnValue.isValid();
+  if (PassReturn)
+    Slots.push_back(ReturnValue.emitRawPointer(*this));
+
+  Address CodeSlot = Address::invalid();
+  if (Except)
+    CodeSlot =
+        CreateMemTempWithoutCast(getContext().IntTy, "__exception_code");
+  else if (!SEHCodeSlotStack.empty())
+    CodeSlot = SEHCodeSlotStack.back();
+  if (CodeSlot.isValid())
+    Slots.push_back(CodeSlot.emitRawPointer(*this));
+
+  llvm::Type *TableTy =
+      llvm::ArrayType::get(VoidPtrTy, std::max<size_t>(Slots.size(), 1));
+  RawAddress Table =
+      CreateTempAllocaWithoutCast(TableTy, getPointerAlign(), "seh.table");
+  for (unsigned I = 0, E = Slots.size(); I != E; ++I)
+    Builder.CreateAlignedStore(
+        Slots[I],
+        Builder.CreateConstInBoundsGEP2_32(TableTy, Table.getPointer(), 0, I),
+        getPointerAlign());
+
+  SmallString<128> BodyName, HandlerName;
+  {
+    MangleContext &Mangler = CGM.getCXXABI().getMangleContext();
+    llvm::raw_svector_ostream BodyOS(BodyName), HandlerOS(HandlerName);
+    if (Except)
+      Mangler.mangleSEHFilterExpression(CurSEHParent, HandlerOS);
+    else
+      Mangler.mangleSEHFinallyBlock(CurSEHParent, HandlerOS);
+    Mangler.mangleSEHFinallyBlock(CurSEHParent, BodyOS);
+    BodyOS << ".try";
+  }
+
+  // The __try body.
+  llvm::Function *BodyFn;
+  {
+    CodeGenFunction CGF(CGM, /*suppressNewContext=*/true);
+    CGF.ParentCGF = this;
+    Address Extra = Address::invalid();
+    BodyFn = CGF.StartXbox360SEHHelper(*this, getContext().IntTy, BodyName,
+                                       QualType(), Body, Captures, Extra);
+    CGBuilderTy &B = CGF.Builder;
+    unsigned Next = 0;
+    auto LoadExtra = [&]() {
+      llvm::Value *V = B.CreateLoad(B.CreateConstInBoundsGEP(Extra, Next++));
+      return V;
+    };
+
+    // Returns in the body store to the parent's return value, and every exit
+    // goes through a stub that records which one it was.
+    Address OwnValue = CGF.ReturnValue;
+    JumpDest OwnReturn = CGF.ReturnBlock;
+    QualType OwnRetTy = CGF.FnRetTy;
+    CGF.FnRetTy = FnRetTy;
+    CGF.ReturnValue =
+        PassReturn ? ReturnValue.withPointer(LoadExtra(), KnownNonNull)
+                   : Address::invalid();
+
+    SmallVector<std::pair<int, JumpDest>, 4> Stubs;
+    auto MakeStub = [&](int Code) {
+      JumpDest D = CGF.getJumpDestInCurrentScope("__try.exit");
+      Stubs.push_back({Code, D});
+      return D;
+    };
+    if (Exits.Breaks || Exits.Continues) {
+      JumpDest Break = Exits.Breaks ? MakeStub(X360SEHBreak) : OwnReturn;
+      JumpDest Continue =
+          Exits.Continues ? MakeStub(X360SEHContinue) : OwnReturn;
+      CGF.BreakContinueStack.push_back(BreakContinue(*Body, Break, Continue));
+    }
+    if (Exits.Returns)
+      CGF.ReturnBlock = MakeStub(X360SEHReturn);
+    int Code = X360SEHFirstGoto;
+    for (const LabelDecl *L : Exits.Gotos)
+      CGF.LabelMap[L] = MakeStub(Code++);
+
+    JumpDest Leave = CGF.getJumpDestInCurrentScope("__try.__leave");
+    CGF.SEHTryEpilogueStack.push_back(&Leave);
+    CGF.EmitStmt(Body);
+    CGF.SEHTryEpilogueStack.pop_back();
+    CGF.EmitBlock(Leave.getBlock());
+    B.CreateStore(B.getInt32(X360SEHFellThrough), OwnValue);
+    CGF.EmitBranch(OwnReturn.getBlock());
+
+    for (auto &[StubCode, Dest] : Stubs) {
+      CGF.EmitBlock(Dest.getBlock());
+      B.CreateStore(B.getInt32(StubCode), OwnValue);
+      CGF.EmitBranch(OwnReturn.getBlock());
+    }
+
+    for (const LabelDecl *L : Exits.Gotos)
+      CGF.LabelMap.erase(L);
+    CGF.BreakContinueStack.clear();
+    CGF.ReturnValue = OwnValue;
+    CGF.ReturnBlock = OwnReturn;
+    CGF.FnRetTy = OwnRetTy;
+    CGF.FinishFunction(Body->getEndLoc());
+  }
+
+  // A hardware fault can come from any access, so the body performs all of
+  // them, in order.
+  for (llvm::BasicBlock &BB : *BodyFn)
+    for (llvm::Instruction &I : BB) {
+      if (auto *LI = dyn_cast<llvm::LoadInst>(&I))
+        LI->setVolatile(true);
+      else if (auto *SI = dyn_cast<llvm::StoreInst>(&I))
+        SI->setVolatile(true);
+      else if (auto *MI = dyn_cast<llvm::MemIntrinsic>(&I))
+        MI->setVolatile(Builder.getTrue());
+    }
+
+  // The body is the handler's frame: the kernel finds the handler words,
+  // scope table and, for __except, the resume label through its .pdata entry,
+  // so the back end emits them (PPCAsmPrinter, xbox360-seh).
+  llvm::LLVMContext &LLCtx = getLLVMContext();
+  {
+    llvm::BasicBlock &Entry = BodyFn->getEntryBlock();
+    llvm::Instruction *First = &*Entry.getFirstNonPHIOrDbgOrAlloca();
+    llvm::MDNode *Mark = llvm::MDNode::get(LLCtx, {});
+    llvm::IRBuilder<> EB(First);
+    // The filter reads the table back through this slot from the frame.
+    auto *TableSlot = EB.CreateAlloca(VoidPtrTy, nullptr, "seh.table.slot");
+    TableSlot->setAlignment(llvm::Align(4));
+    TableSlot->setMetadata("xbox360.seh.tableslot", Mark);
+    EB.CreateStore(&*BodyFn->arg_begin(), TableSlot)->setVolatile(true);
+    if (Except) {
+      // Where the kernel resumes once the filter accepts. Nothing in the
+      // function branches there, so an empty asm goto names it as reachable.
+      auto *TargetBB = llvm::BasicBlock::Create(LLCtx, "seh.target", BodyFn);
+      llvm::IRBuilder<> TB(TargetBB);
+      // Registers are not preserved on the way in, so the block must set its
+      // own result: an asm statement keeps the optimizer from folding it into
+      // the other returns.
+      TB.CreateCall(llvm::InlineAsm::get(
+          llvm::FunctionType::get(TB.getVoidTy(), false), "", "",
+          /*hasSideEffects=*/true));
+      TB.CreateRet(TB.getInt32(X360SEHExceptionCaught))
+          ->setMetadata("xbox360.seh.target", Mark);
+      llvm::BasicBlock *Rest = Entry.splitBasicBlock(First, "seh.body");
+      Entry.getTerminator()->eraseFromParent();
+      llvm::IRBuilder<> CB(&Entry);
+      CB.CreateCallBr(
+          llvm::InlineAsm::get(
+              llvm::FunctionType::get(CB.getVoidTy(), false), "", "!i",
+              /*hasSideEffects=*/true),
+          Rest, {TargetBB}, {});
+    }
+    BodyFn->addFnAttr(llvm::Attribute::NoRedZone);
+    // The frame has to stay on the stack for the kernel to find the handler:
+    // no tail calls out of the body.
+    BodyFn->addFnAttr("disable-tail-calls", "true");
+  }
+
+  // The filter expression or the __finally block.
+  llvm::Function *HandlerFn;
+  {
+    CodeGenFunction CGF(CGM, /*suppressNewContext=*/true);
+    CGF.ParentCGF = this;
+    if (Finally)
+      CGF.IsOutlinedSEHHelper = true;
+    Address Extra = Address::invalid();
+    HandlerFn = CGF.StartXbox360SEHHelper(
+        *this, Except ? getContext().LongTy : getContext().VoidTy, HandlerName,
+        Except ? getContext().VoidPtrTy : getContext().UnsignedCharTy, Handler,
+        Captures, Extra);
+    CGBuilderTy &B = CGF.Builder;
+    if (CodeSlot.isValid())
+      CGF.SEHCodeSlotStack.push_back(CodeSlot.withPointer(
+          B.CreateLoad(B.CreateConstInBoundsGEP(Extra, PassReturn ? 1 : 0)),
+          KnownNonNull));
+
+    if (Except) {
+      CGF.SEHInfo = &*CGF.CurFn->arg_begin();
+      // exception_pointers->ExceptionRecord->ExceptionCode
+      llvm::Value *Record =
+          B.CreateAlignedLoad(VoidPtrTy, CGF.SEHInfo, getPointerAlign());
+      B.CreateStore(B.CreateAlignedLoad(Int32Ty, Record, getIntAlign()),
+                    CGF.SEHCodeSlotStack.back());
+      const Expr *Filter = Except->getFilterExpr();
+      llvm::Value *R = CGF.EmitScalarExpr(Filter);
+      B.CreateStore(
+          B.CreateIntCast(R, CGF.ConvertType(getContext().LongTy),
+                          Filter->getType()->isSignedIntegerType()),
+          CGF.ReturnValue);
+    } else {
+      CGF.EmitStmt(Finally->getBlock());
+    }
+    CGF.FinishFunction(Handler->getEndLoc());
+  }
+
+  // The kernel calls this with r12 = the body's frame; it passes the table that
+  // the body stored in its frame on to the handler.
+  {
+    std::string Thunk = (BodyFn->getName() + ".thunk").str();
+    BodyFn->addFnAttr("xbox360-seh", Except ? "except" : "finally");
+    BodyFn->addFnAttr("xbox360-seh-thunk", Thunk);
+    CGM.addUsedGlobal(HandlerFn);
+    std::string Asm;
+    llvm::raw_string_ostream OS(Asm);
+    auto Line = [&](llvm::StringRef L) { OS << L << "\n"; };
+    std::string Q; // names here are plain identifiers
+    std::string Name = Thunk;
+    std::string Pe = ".L" + Thunk + ".pe", Fe = ".L" + Thunk + ".fe";
+    Line("\t.pushsection .text");
+    Line("\t.p2align 2");
+    Line("\t.type " + Name + ", @function");
+    Line(Name + ":");
+    Line("\tmflr 0");
+    Line("\tstw 0, -8(1)");
+    Line("\tstwu 1, -112(1)");
+    Line(Pe + ":");
+    Line("\tlwz 4, .L" + Thunk + ".slot(12)");
+    Line("\tbl " + Q + HandlerFn->getName().str() + Q);
+    Line("\tnop");
+    Line("\taddi 1, 1, 112");
+    Line("\tlwz 0, -8(1)");
+    Line("\tmtlr 0");
+    Line("\tblr");
+    Line(Fe + ":");
+    Line("\t.size " + Name + ", . - " + Name);
+    Line("\t.pushsection .pdata, " + std::string(1, 34) + "ao" + std::string(1, 34) + ", @progbits, .text");
+    Line("\t.p2align 2");
+    Line("\t.long " + Name);
+    Line("\t.long 0x40000000 + ((" + Fe + " - " + Name + ") << 6) + (("
+         + Pe + " - " + Name + ") >> 2)");
+    Line("\t.popsection");
+    Line("\t.popsection");
+    CGM.getModule().appendModuleInlineAsm(OS.str());
+  }
+  llvm::Value *Left = EmitRuntimeCallOrInvoke(BodyFn, {Table.getPointer()});
+
+  // __finally runs here when nothing was raised.
+  if (Finally)
+    Builder.CreateCall(
+        HandlerFn,
+        {Builder.CreateZExt(
+             Builder.CreateICmpNE(Left, Builder.getInt32(X360SEHFellThrough)),
+             HandlerFn->getFunctionType()->getParamType(0)),
+         Table.getPointer()});
+
+  llvm::BasicBlock *Cont = createBasicBlock("__try.cont");
+  llvm::SwitchInst *Switch = Builder.CreateSwitch(Left, Cont);
+  auto AddExit = [&](int Code, JumpDest Dest) {
+    llvm::BasicBlock *BB = createBasicBlock("__try.leave");
+    Switch->addCase(Builder.getInt32(Code), BB);
+    EmitBlock(BB);
+    EmitBranchThroughCleanup(Dest);
+  };
+  if (Exits.Breaks)
+    AddExit(X360SEHBreak, BreakContinueStack.back().BreakBlock);
+  if (Exits.Continues)
+    AddExit(X360SEHContinue, BreakContinueStack.back().ContinueBlock);
+  if (Exits.Returns)
+    AddExit(X360SEHReturn, ReturnBlock);
+  int Code = X360SEHFirstGoto;
+  for (const LabelDecl *L : Exits.Gotos)
+    AddExit(Code++, getJumpDestForLabel(L));
+
+  if (Except) {
+    llvm::BasicBlock *ExceptBB = createBasicBlock("__except");
+    Switch->addCase(Builder.getInt32(X360SEHExceptionCaught), ExceptBB);
+    EmitBlock(ExceptBB);
+    SEHCodeSlotStack.push_back(CodeSlot);
+    EmitStmt(Except->getBlock());
+    SEHCodeSlotStack.pop_back();
+    EmitBranch(Cont);
+  }
+  EmitBlock(Cont);
+}
 
 Address CodeGenFunction::recoverAddrOfEscapedLocal(CodeGenFunction &ParentCGF,
                                                    Address ParentVar,

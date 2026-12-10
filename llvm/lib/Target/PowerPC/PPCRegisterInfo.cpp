@@ -402,7 +402,7 @@ BitVector PPCRegisterInfo::getReservedRegs(const MachineFunction &MF) const {
     markSuperRegs(Reserved, PPC::R31);
 
   bool IsPositionIndependent = TM.isPositionIndependent();
-  if (hasBasePointer(MF)) {
+  if (hasBasePointer(MF) || mayRealignAfterAllocation(MF)) {
     if (Subtarget.is32BitELFABI() && IsPositionIndependent)
       markSuperRegs(Reserved, PPC::R29);
     else
@@ -1956,6 +1956,31 @@ Register PPCRegisterInfo::getBaseRegister(const MachineFunction &MF) const {
     return PPC::R29;
 
   return PPC::R30;
+}
+
+// The Xbox 360 keeps r1 only 8-byte aligned, so a function whose frame holds
+// nothing aligned past that when the reserved registers are frozen (after
+// instruction selection) can still come to need realigning: the register
+// allocator spills a vector to a 16-byte slot. Its base pointer, r30, must be
+// kept from the allocator from the start, or the prologue sets r30 to the old
+// stack pointer while the body uses it for something else, and the epilogue
+// restores r1 from that -- the function returns to wherever it now points.
+bool PPCRegisterInfo::mayRealignAfterAllocation(
+    const MachineFunction &MF) const {
+  const PPCSubtarget &Subtarget = MF.getSubtarget<PPCSubtarget>();
+  if (!Subtarget.isXbox360ABI() || !EnableBasePointer)
+    return false;
+  const Align StackAlign = Subtarget.getFrameLowering()->getStackAlign();
+  if (MF.getFrameInfo().getMaxAlign() > StackAlign)
+    return true;
+  const MachineRegisterInfo &MRI = MF.getRegInfo();
+  for (unsigned I = 0, E = MRI.getNumVirtRegs(); I != E; ++I) {
+    const TargetRegisterClass *RC =
+        MRI.getRegClassOrNull(Register::index2VirtReg(I));
+    if (RC && getSpillAlign(*RC) > StackAlign)
+      return true;
+  }
+  return false;
 }
 
 bool PPCRegisterInfo::hasBasePointer(const MachineFunction &MF) const {

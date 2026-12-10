@@ -1676,10 +1676,11 @@ public:
 
   /// Whether the target supports SEH __try.
   bool isSEHTrySupported() const {
-    return getTriple().isOSWindows() &&
-           (getTriple().isX86() ||
-            getTriple().getArch() == llvm::Triple::aarch64 ||
-            getTriple().isThumb());
+    return getTriple().getOS() == llvm::Triple::Xbox360 ||
+           (getTriple().isOSWindows() &&
+            (getTriple().isX86() ||
+             getTriple().getArch() == llvm::Triple::aarch64 ||
+             getTriple().isThumb()));
   }
 
   /// Return true if {|} are normal characters in the asm string.

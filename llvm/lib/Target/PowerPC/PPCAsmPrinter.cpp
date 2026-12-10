@@ -36,6 +36,7 @@
 #include "llvm/CodeGen/AsmPrinter.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
+#include "llvm/CodeGen/TargetFrameLowering.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/CodeGen/MachineModuleInfoImpls.h"
@@ -44,6 +45,7 @@
 #include "llvm/CodeGen/StackMaps.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/IR/DataLayout.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/IR/GlobalValue.h"
 #include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/Module.h"
@@ -226,6 +228,11 @@ public:
 
 /// PPCLinuxAsmPrinter - PowerPC assembly printer, customized for Linux
 class PPCLinuxAsmPrinter : public PPCAsmPrinter {
+  void emitXbox360FunctionEntry();
+  void emitXbox360ScopeTable(MCSymbol *PrologueEnd, MCSymbol *End);
+  // The scope table of a function that owns an SEH handler (xbox360-seh).
+  MCSymbol *Xbox360SEHScope = nullptr;
+
 public:
   static char ID;
 
@@ -1975,6 +1982,22 @@ void PPCLinuxAsmPrinter::emitStartOfAsmFile(Module &M) {
 }
 
 void PPCLinuxAsmPrinter::emitFunctionEntryLabel() {
+  // Xbox 360 structured exception handling: the console reads a function's
+  // handler and its data from the 8 bytes before it, when its .pdata entry
+  // has the exception flag.
+  Xbox360SEHScope = nullptr;
+  if (Subtarget->isXbox360ABI() &&
+      MF->getFunction().hasFnAttribute("xbox360-seh")) {
+    Xbox360SEHScope = OutContext.createTempSymbol("seh_scope");
+    OutStreamer->emitValue(
+        MCSymbolRefExpr::create(
+            OutContext.getOrCreateSymbol("__C_specific_handler"), OutContext),
+        4);
+    OutStreamer->emitValue(MCSymbolRefExpr::create(Xbox360SEHScope, OutContext),
+                           4);
+    return AsmPrinter::emitFunctionEntryLabel();
+  }
+
   // linux/ppc32 - Normal entry label.
   if (!Subtarget->isPPC64() &&
       (!isPositionIndependent() ||
@@ -2225,7 +2248,118 @@ void PPCLinuxAsmPrinter::emitFunctionBodyStart() {
 /// EmitFunctionBodyEnd - Print the traceback table before the .size
 /// directive.
 ///
+void PPCLinuxAsmPrinter::emitXbox360FunctionEntry() {
+  MCSymbol *PrologueEnd =
+      MF->getInfo<PPCFunctionInfo>()->getPrologueEndSymbol();
+  if (!PrologueEnd)
+    return;
+
+  MCSymbol *End = OutContext.createTempSymbol("pdata_end");
+  OutStreamer->emitLabel(End);
+
+  const auto &Text =
+      static_cast<const MCSectionELF &>(*OutStreamer->getCurrentSectionOnly());
+  unsigned Flags = ELF::SHF_ALLOC | ELF::SHF_LINK_ORDER;
+  StringRef GroupName;
+  if (const MCSymbol *Group = Text.getGroup()) {
+    GroupName = Group->getName();
+    Flags |= ELF::SHF_GROUP;
+  }
+  MCSection *PData = OutContext.getELFSection(
+      ".pdata", ELF::SHT_PROGBITS, Flags, 0, GroupName, true,
+      Text.getUniqueID(),
+      static_cast<const MCSymbolELF *>(Text.getBeginSymbol()));
+
+  // The console's RUNTIME_FUNCTION: the function's address, then
+  // ExceptionFlag:1 | ThirtyTwoBit:1 | FunctionLength:22 | PrologLength:8,
+  // with both lengths counted in instructions. The distances are in bytes, so
+  // shifting the function length left by 6 puts its word count at bit 8.
+  const MCExpr *Begin = MCSymbolRefExpr::create(CurrentFnSym, OutContext);
+  const MCExpr *Length = MCBinaryExpr::createSub(
+      MCSymbolRefExpr::create(End, OutContext), Begin, OutContext);
+  const MCExpr *PrologLength = MCBinaryExpr::createSub(
+      MCSymbolRefExpr::create(PrologueEnd, OutContext), Begin, OutContext);
+  const MCExpr *Word = MCBinaryExpr::createOr(
+      MCConstantExpr::create(Xbox360SEHScope ? 0xC0000000 : 0x40000000,
+                             OutContext),
+      MCBinaryExpr::createOr(
+          MCBinaryExpr::createShl(
+              Length, MCConstantExpr::create(6, OutContext), OutContext),
+          MCBinaryExpr::createLShr(
+              PrologLength, MCConstantExpr::create(2, OutContext), OutContext),
+          OutContext),
+      OutContext);
+
+  OutStreamer->pushSection();
+  OutStreamer->switchSection(PData);
+  OutStreamer->emitValueToAlignment(Align(4));
+  OutStreamer->emitValue(Begin, 4);
+  OutStreamer->emitValue(Word, 4);
+  OutStreamer->popSection();
+
+  if (Xbox360SEHScope)
+    emitXbox360ScopeTable(PrologueEnd, End);
+}
+
+/// The scope table __C_specific_handler walks: one record covering the whole
+/// body after its prologue. For __except the resume label is the indirect
+/// destination of the empty asm goto clang put at the body's entry; for __finally it is zero. The handler is the thunk
+/// clang wrote, which finds the table in this frame.
+void PPCLinuxAsmPrinter::emitXbox360ScopeTable(MCSymbol *PrologueEnd,
+                                               MCSymbol *End) {
+  const Function &F = MF->getFunction();
+  StringRef Thunk = F.getFnAttribute("xbox360-seh-thunk").getValueAsString();
+
+  const MCExpr *Target = MCConstantExpr::create(0, OutContext);
+  for (const MachineBasicBlock &MBB : *MF)
+    if (MBB.isInlineAsmBrIndirectTarget())
+      Target = MCSymbolRefExpr::create(MBB.getSymbol(), OutContext);
+
+  // Where the table pointer sits relative to the frame the kernel hands over
+  // (the stack pointer once the prologue has run).
+  const MachineFrameInfo &MFI = MF->getFrameInfo();
+  int64_t Offset = 0;
+  bool Found = false;
+  for (int FI = MFI.getObjectIndexBegin(), E = MFI.getObjectIndexEnd();
+       FI != E; ++FI) {
+    const AllocaInst *AI = MFI.getObjectAllocation(FI);
+    if (!AI || !AI->getMetadata("xbox360.seh.tableslot"))
+      continue;
+    Register FrameReg;
+    Offset = MF->getSubtarget()
+                 .getFrameLowering()
+                 ->getFrameIndexReference(*MF, FI, FrameReg)
+                 .getFixed();
+    Found = true;
+  }
+  if (!Found)
+    report_fatal_error("xbox360-seh function lost its table slot");
+  OutStreamer->emitAssignment(
+      OutContext.getOrCreateSymbol(".L" + Thunk + ".slot"),
+      // The kernel hands the handler the owner's stack pointer from before
+      // its prologue (the establisher), so address the slot relative to that.
+      MCConstantExpr::create(Offset - (int64_t)MFI.getStackSize(),
+                             OutContext));
+
+  OutStreamer->pushSection();
+  OutStreamer->switchSection(OutContext.getELFSection(
+      ".rodata.seh", ELF::SHT_PROGBITS, ELF::SHF_ALLOC));
+  OutStreamer->emitValueToAlignment(Align(4));
+  OutStreamer->emitLabel(Xbox360SEHScope);
+  OutStreamer->emitInt32(1);
+  OutStreamer->emitValue(MCSymbolRefExpr::create(PrologueEnd, OutContext), 4);
+  OutStreamer->emitValue(MCSymbolRefExpr::create(End, OutContext), 4);
+  OutStreamer->emitValue(
+      MCSymbolRefExpr::create(OutContext.getOrCreateSymbol(Thunk), OutContext),
+      4);
+  OutStreamer->emitValue(Target, 4);
+  OutStreamer->popSection();
+}
+
 void PPCLinuxAsmPrinter::emitFunctionBodyEnd() {
+  if (Subtarget->isXbox360ABI())
+    emitXbox360FunctionEntry();
+
   // Only the 64-bit target requires a traceback table.  For now,
   // we only emit the word of zeroes that GDB requires to find
   // the end of the function, and zeroes for the eight-byte
