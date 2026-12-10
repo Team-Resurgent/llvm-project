@@ -201,7 +201,11 @@ X86MCAsmInfoGNUCOFF::X86MCAsmInfoGNUCOFF(const Triple &Triple,
     WinEHEncodingType = WinEH::EncodingType::Itanium;
     ExceptionsType = ExceptionHandling::WinEH;
   } else {
-    ExceptionsType = ExceptionHandling::DwarfCFI;
+    // This tree's i686-pc-windows-gnu target is the original Xbox, not MinGW.
+    // The XDK uses 32-bit MSVC SEH (_except_handler3 scope tables and fs:[0]),
+    // so the object file must carry WinEH tables rather than DWARF CFI.
+    WinEHEncodingType = WinEH::EncodingType::X86;
+    ExceptionsType = ExceptionHandling::WinEH;
   }
 
   AssemblerDialect = X86AsmSyntax;

@@ -578,6 +578,15 @@ public:
       UserLabelPrefix = "_";
     resetDataLayout();
   }
+
+  void getTargetDefines(const LangOptions &Opts,
+                        MacroBuilder &Builder) const override {
+    WindowsTargetInfo<X86_32TargetInfo>::getTargetDefines(Opts, Builder);
+    // Original Xbox. The XDK predefined _XBOX (value 1) and XBOX. _XBOX_ is
+    // xbox.h's include marker, not a compiler predefined.
+    Builder.defineMacro("_XBOX", "1");
+    Builder.defineMacro("XBOX", "1");
+  }
 };
 
 // x86-32 Windows Visual Studio target

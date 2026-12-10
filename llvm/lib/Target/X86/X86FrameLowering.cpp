@@ -4182,7 +4182,9 @@ bool X86FrameLowering::enableShrinkWrapping(const MachineFunction &MF) const {
 MachineBasicBlock::iterator X86FrameLowering::restoreWin32EHStackPointers(
     MachineBasicBlock &MBB, MachineBasicBlock::iterator MBBI,
     const DebugLoc &DL, bool RestoreSP) const {
-  assert(STI.isTargetWindowsMSVC() && "funclets only supported in MSVC env");
+  // 32-bit funclets are the XDK SEH model. This tree's original Xbox triple is
+  // i686-pc-windows-gnu, so the MSVC environment is not required.
+  assert(STI.isOSWindows() && "32-bit funclets require a Windows target");
   assert(STI.isTargetWin32() && "EBP/ESI restoration only required on win32");
   assert(STI.is32Bit() && !Uses64BitFramePtr &&
          "restoring EBP/ESI on non-32-bit target");

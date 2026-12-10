@@ -586,9 +586,12 @@ protected:
   void getOSDefines(const LangOptions &Opts, const llvm::Triple &Triple,
                     MacroBuilder &Builder) const override {
     // _M_PPCBE is predefined by the platform compiler; the Xbox 360 headers
-    // test it. _XBOX and _XBOX_VER come from the build system, as they do
-    // with the platform toolchain, and are not defined here.
+    // test it. _XBOX is the same predefined the original Xbox target uses.
+    // _XBOX_ is xbox.h's include marker, not a compiler predefined.
+    // _XBOX_VER stays a build-system define.
     Builder.defineMacro("_M_PPCBE");
+    Builder.defineMacro("_XBOX", "1");
+    Builder.defineMacro("XBOX", "1");
     Builder.defineMacro("_ARCH_PPC64");
     Builder.defineMacro("__powerpc64__");
   }
