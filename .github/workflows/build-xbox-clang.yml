@@ -293,6 +293,9 @@ jobs:
           # freshly built clang. CMAKE_SYSTEM_NAME=Windows puts CMake in cross mode (the Windows
           # platform module needs an RC compiler -> llvm-rc); TRY_COMPILE as a static lib avoids
           # needing a full link/sysroot for the compiler probe; BAREMETAL avoids libc deps.
+          # i686-windows-gnu defaults to SEH (WinEH) now, which predefines __SEH__ and makes
+          # gcc_personality_v0.c include <windows.h> (no sysroot in this freestanding build). The Xbox
+          # never uses the GCC personality, so -U__SEH__ in CMAKE_C_FLAGS keeps the generic path.
           & cmake -G Ninja -S "compiler-rt/lib/builtins" -B $bt `
             "-DCMAKE_MAKE_PROGRAM=$ninja" `
             "-DCMAKE_BUILD_TYPE=Release" `
@@ -312,7 +315,7 @@ jobs:
             "-DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON" `
             "-DCOMPILER_RT_BAREMETAL_BUILD=ON" `
             "-DCOMPILER_RT_INCLUDE_TESTS=OFF" `
-            "-DCMAKE_C_FLAGS=-march=pentium3 -ffreestanding -isystem $stubFwd" `
+            "-DCMAKE_C_FLAGS=-march=pentium3 -ffreestanding -U__SEH__ -isystem $stubFwd" `
             "-DCMAKE_ASM_FLAGS=-march=pentium3"
           if ($LASTEXITCODE -ne 0) { throw "builtins configure failed" }
           & cmake --build $bt
