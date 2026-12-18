@@ -68,8 +68,10 @@ struct __bounded_iter {
   // Operations like comparison and assignment are valid.
   _LIBCPP_HIDE_FROM_ABI __bounded_iter() = default;
 
+#ifndef _LIBCPP_CXX03_LANG
   _LIBCPP_HIDE_FROM_ABI __bounded_iter(__bounded_iter const&) = default;
   _LIBCPP_HIDE_FROM_ABI __bounded_iter(__bounded_iter&&)      = default;
+#endif
 
   template <class _OtherIterator,
             __enable_if_t<
@@ -83,8 +85,10 @@ struct __bounded_iter {
         __end_(__other.__end_) {}
 
   // Assign a bounded iterator to another one, rebinding the bounds of the iterator as well.
+#ifndef _LIBCPP_CXX03_LANG
   _LIBCPP_HIDE_FROM_ABI __bounded_iter& operator=(__bounded_iter const&) = default;
   _LIBCPP_HIDE_FROM_ABI __bounded_iter& operator=(__bounded_iter&&)      = default;
+#endif
 
 private:
   // Create an iterator wrapping the given iterator, and whose bounds are described

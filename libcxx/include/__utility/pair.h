@@ -98,8 +98,13 @@ struct pair
   using __trivially_relocatable _LIBCPP_NODEBUG =
       __conditional_t<__is_trivially_relocatable_v<_T1> && __is_trivially_relocatable_v<_T2>, pair, void>;
 
+#ifndef _LIBCPP_CXX03_LANG
+  // C++03 types such as boost::movelib::unique_ptr have a non-const copy
+  // constructor. An explicitly defaulted const copy is ill-formed for those,
+  // while the implicit C++03 copy constructor takes a non-const reference.
   pair(pair const&) = default;
   pair(pair&&)      = default;
+#endif
 
 #ifdef _LIBCPP_CXX03_LANG
   pair() : first(), second() {}
