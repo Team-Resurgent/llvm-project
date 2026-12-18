@@ -73,8 +73,10 @@ struct _LIBCPP_TEMPLATE_VIS pair
                       pair,
                       void>;
 
+#ifndef _LIBCPP_CXX03_LANG
   _LIBCPP_HIDE_FROM_ABI pair(pair const&) = default;
   _LIBCPP_HIDE_FROM_ABI pair(pair&&)      = default;
+#endif
 
   // When we are requested for pair to be trivially copyable by the ABI macro, we use defaulted members
   // if it is both legal to do it (i.e. no references) and we have a way to actually implement it, which requires

@@ -94,8 +94,10 @@ struct __static_bounded_iter {
   // Operations like comparison and assignment are valid.
   _LIBCPP_HIDE_FROM_ABI __static_bounded_iter() = default;
 
+#ifndef _LIBCPP_CXX03_LANG
   _LIBCPP_HIDE_FROM_ABI __static_bounded_iter(__static_bounded_iter const&) = default;
   _LIBCPP_HIDE_FROM_ABI __static_bounded_iter(__static_bounded_iter&&)      = default;
+#endif
 
   template <class _OtherIterator,
             __enable_if_t<
@@ -108,8 +110,10 @@ struct __static_bounded_iter {
       : __storage_(__other.__storage_.__current(), __other.__storage_.__begin()) {}
 
   // Assign a bounded iterator to another one, rebinding the bounds of the iterator as well.
+#ifndef _LIBCPP_CXX03_LANG
   _LIBCPP_HIDE_FROM_ABI __static_bounded_iter& operator=(__static_bounded_iter const&) = default;
   _LIBCPP_HIDE_FROM_ABI __static_bounded_iter& operator=(__static_bounded_iter&&)      = default;
+#endif
 
 private:
   // Create an iterator wrapping the given iterator, and whose bounds are described
