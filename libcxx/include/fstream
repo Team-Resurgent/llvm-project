@@ -228,6 +228,11 @@ extern "C" int __libcpp_fseeko64(FILE*, long long, int) __asm__("fseeko64");
 _LIBCPP_PUSH_MACROS
 #    include <__undef_macros>
 
+#  ifdef _LIBCPP_RXDK_TEXT_FILES
+// RXDK libc: fseek(SEEK_CUR) backwards over characters read from a text stream.
+extern "C" int __rxdk_text_seek_back(FILE*, long long);
+#  endif
+
 _LIBCPP_BEGIN_NAMESPACE_STD
 _LIBCPP_BEGIN_EXPLICIT_ABI_ANNOTATIONS
 
@@ -1164,7 +1169,12 @@ int basic_filebuf<_CharT, _Traits>::sync() {
         }
       }
     }
+#  ifdef _LIBCPP_RXDK_TEXT_FILES
+    // __c counts characters, and in a text file a CR LF is one of them.
+    if (::__rxdk_text_seek_back(__file_, __c))
+#  else
     if (__fseek(__file_, -__c, SEEK_CUR))
+#  endif
       return -1;
     if (__update_st)
       __st_ = __state;
